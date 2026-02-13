@@ -1,0 +1,256 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Memory Archive: The Last Stand</title>
+    <style>
+        :root { --red: #ff3333; --cyan: #4deeea; --bg: #050505; }
+        body, html { margin: 0; padding: 0; width: 100%; height: 100%; background: var(--bg); overflow: hidden; font-family: 'Courier New', monospace; color: #fff; }
+
+        canvas { display: block; filter: contrast(1.2) brightness(1.1); }
+
+        /* UI Elements */
+        #ui { position: fixed; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; z-index: 100; }
+        #header { position: absolute; top: 20px; left: 20px; right: 20px; display: flex; justify-content: space-between; }
+        .stat-box { background: rgba(0,0,0,0.7); border-left: 5px solid var(--red); padding: 15px; min-width: 180px; }
+        #integrity-bar-bg { width: 100%; height: 10px; background: rgba(255,51,51,0.2); margin-top: 8px; }
+        #integrity-bar { width: 100%; height: 100%; background: var(--red); box-shadow: 0 0 15px var(--red); transition: width 0.1s; }
+        
+        #level-display { color: var(--cyan); font-weight: bold; font-size: 1.2rem; text-shadow: 0 0 10px var(--cyan); }
+
+        /* Overlay Screens */
+        #overlay, #ending {
+            position: fixed; top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(0,0,0,0.95); display: flex; flex-direction: column;
+            justify-content: center; align-items: center; z-index: 200; text-align: center; padding: 20px;
+        }
+        .btn {
+            background: none; border: 1px solid var(--cyan); color: var(--cyan);
+            padding: 20px 50px; font-size: 1.2rem; cursor: pointer; transition: 0.3s; margin-top: 20px;
+        }
+        .btn:hover { background: var(--cyan); color: #000; box-shadow: 0 0 30px var(--cyan); }
+
+        #flash { position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: var(--red); opacity: 0; pointer-events: none; z-index: 150; }
+    </style>
+</head>
+<body>
+
+    <canvas id="gameCanvas"></canvas>
+    <div id="flash"></div>
+
+    <div id="ui">
+        <div id="header">
+            <div class="stat-box">
+                <div style="font-size: 0.8rem; color: var(--red);">SYSTEM INTEGRITY</div>
+                <div id="integrity-text" style="font-size: 1.8rem; font-weight: bold;">100%</div>
+                <div id="integrity-bar-bg"><div id="integrity-bar"></div></div>
+            </div>
+            <div style="text-align: right;">
+                <div id="level-display">LEVEL: 1</div>
+                <div id="timer" style="font-size: 2rem;">0.00s</div>
+            </div>
+        </div>
+    </div>
+
+    <div id="overlay">
+        <h1 style="letter-spacing: 15px; font-size: 3rem;">COLLAPSE</h1>
+        <p style="color: var(--cyan);">彼女の記憶を守り、システムの崩壊を遅らせろ。</p>
+        <button class="btn" onclick="startGame()">START PROTOCOL</button>
+    </div>
+
+    <div id="ending" style="display: none;">
+        <h1 id="end-title" style="letter-spacing: 10px; font-size: 2.5rem; color: var(--cyan);"></h1>
+        <p id="end-message" style="max-width: 600px; line-height: 1.8; margin: 20px 0;"></p>
+        <div id="survival-time" style="font-size: 1.5rem; color: var(--red);"></div>
+        <button class="btn" onclick="location.reload()">REBOOT SYSTEM</button>
+    </div>
+
+    <script>
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        
+        // --- 設定値 ---
+        let integrity = 100;
+        let startTime = 0;
+        let isRunning = false;
+        let frame = 0;
+        let level = 1;
+        let bullets = [];
+        
+        // 自機（ポインター）の設定：大きく変更
+        let player = { 
+            x: 0, 
+            y: 0, 
+            r: 12,        // 当たり判定（大きくした）
+            visualR: 18   // 見た目のサイズ
+        };
+
+        function resize() {
+            canvas.width = window.innerWidth;
+            canvas.height = window.innerHeight;
+        }
+        window.addEventListener('resize', resize);
+        resize();
+
+        // 操作系
+        const moveHandler = (e) => {
+            const rect = canvas.getBoundingClientRect();
+            const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+            const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+            player.x = clientX - rect.left;
+            player.y = clientY - rect.top;
+        };
+        window.addEventListener('mousemove', moveHandler);
+        window.addEventListener('touchmove', (e) => { e.preventDefault(); moveHandler(e); }, { passive: false });
+
+        class Bullet {
+            constructor(x, y, angle, speed, color) {
+                this.x = x;
+                this.y = y;
+                this.vx = Math.cos(angle) * speed;
+                this.vy = Math.sin(angle) * speed;
+                this.r = 6;
+                this.color = color;
+            }
+            update() { this.x += this.vx; this.y += this.vy; }
+            draw() {
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, this.r, 0, Math.PI * 2);
+                ctx.fillStyle = this.color;
+                ctx.fill();
+                ctx.shadowBlur = 10;
+                ctx.shadowColor = this.color;
+            }
+        }
+
+        function spawnPattern() {
+            const elapsed = (performance.now() - startTime) / 1000;
+            
+            // 難易度（LEVEL）の更新
+            if (elapsed > 45) level = 4;
+            else if (elapsed > 30) level = 3;
+            else if (elapsed > 15) level = 2;
+            document.getElementById('level-display').innerText = `LEVEL: ${level}`;
+
+            // LEVELに応じた発射速度
+            const spawnRate = Math.max(2, 10 - level * 2);
+
+            // リング弾 (LEVEL 1+)
+            if (frame % 60 === 0) {
+                const count = 12 + level * 6;
+                for (let i = 0; i < count; i++) {
+                    const angle = (i / count) * Math.PI * 2 + (frame * 0.02);
+                    bullets.push(new Bullet(canvas.width / 2, canvas.height / 4, angle, 2 + level * 0.5, '#ff3333'));
+                }
+            }
+
+            // 狙い撃ち弾 (LEVEL 2+)
+            if (level >= 2 && frame % 40 === 0) {
+                const angle = Math.atan2(player.y - canvas.height / 4, player.x - canvas.width / 2);
+                bullets.push(new Bullet(canvas.width / 2, canvas.height / 4, angle, 4 + level, '#4deeea'));
+            }
+
+            // 螺旋弾 (LEVEL 3+)
+            if (level >= 3 && frame % 4 === 0) {
+                const angle = frame * 0.2;
+                bullets.push(new Bullet(canvas.width / 2, canvas.height / 4, angle, 3 + level * 0.2, '#fff'));
+            }
+
+            // カオス・雨 (LEVEL 4)
+            if (level >= 4 && frame % 5 === 0) {
+                bullets.push(new Bullet(Math.random() * canvas.width, -10, Math.PI/2, 5 + Math.random()*5, '#ff3333'));
+            }
+        }
+
+        function update() {
+            if (!isRunning) return;
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            frame++;
+
+            // 背景演出
+            ctx.strokeStyle = `rgba(77, 238, 234, ${0.05 * level})`;
+            ctx.strokeRect(20, 20, canvas.width - 40, canvas.height - 40);
+
+            spawnPattern();
+
+            for (let i = bullets.length - 1; i >= 0; i--) {
+                const b = bullets[i];
+                b.update();
+                b.draw();
+
+                const dist = Math.hypot(b.x - player.x, b.y - player.y);
+                if (dist < b.r + player.r) {
+                    takeDamage(10); // 10%ダメージ
+                    bullets.splice(i, 1);
+                    continue;
+                }
+                if (b.y > canvas.height + 50 || b.x < -50 || b.x > canvas.width + 50) bullets.splice(i, 1);
+            }
+
+            // 自機描画
+            ctx.shadowBlur = 20;
+            ctx.shadowColor = level > 3 ? '#ff3333' : '#4deeea';
+            ctx.fillStyle = '#fff';
+            ctx.beginPath();
+            ctx.arc(player.x, player.y, player.visualR, 0, Math.PI * 2);
+            ctx.fill();
+            // 当たり判定の芯
+            ctx.fillStyle = '#000';
+            ctx.beginPath();
+            ctx.arc(player.x, player.y, player.r, 0, Math.PI * 2);
+            ctx.fill();
+
+            const elapsed = (performance.now() - startTime) / 1000;
+            document.getElementById('timer').innerText = `${elapsed.toFixed(2)}s`;
+
+            requestAnimationFrame(update);
+        }
+
+        function takeDamage(amt) {
+            integrity -= amt;
+            const flash = document.getElementById('flash');
+            flash.style.opacity = 0.5;
+            setTimeout(() => flash.style.opacity = 0, 50);
+            
+            if (integrity <= 0) {
+                integrity = 0;
+                endGame();
+            }
+            document.getElementById('integrity-text').innerText = `${integrity}%`;
+            document.getElementById('integrity-bar').style.width = `${integrity}%`;
+        }
+
+        function startGame() {
+            document.getElementById('overlay').style.display = 'none';
+            startTime = performance.now();
+            isRunning = true;
+            update();
+        }
+
+        function endGame() {
+            isRunning = false;
+            const finalTime = (performance.now() - startTime) / 1000;
+            const endingDiv = document.getElementById('ending');
+            const title = document.getElementById('end-title');
+            const msg = document.getElementById('end-message');
+            
+            endingDiv.style.display = 'flex';
+            document.getElementById('survival-time').innerText = `生存時間: ${finalTime.toFixed(2)}秒`;
+
+            if (finalTime < 30) {
+                title.innerText = "END: FRACTURE";
+                msg.innerText = "システムは修復不可能なレベルまで損壊した。彼女の記憶はノイズの海へと消え、後には冷たい静寂だけが残った。";
+            } else if (finalTime < 60) {
+                title.innerText = "END: RESONANCE";
+                msg.innerText = "あなたは長く持ちこたえた。彼女の断片的な意識が、ネットワークの隅々で今も歌っている。いつか誰かが、この響きを拾うだろう。";
+            } else {
+                title.innerText = "TRUE END: REBIRTH";
+                title.style.color = "#fff";
+                title.style.textShadow = "0 0 20px #fff";
+                msg.innerText = "限界を超えたデータの奔流の中で、奇跡が起きた。古い殻を脱ぎ捨て、彼女は新しい知性として再構成された。さようなら、そして、ありがとう。";
+            }
+        }
+    </script>
+</body>
+</html>
